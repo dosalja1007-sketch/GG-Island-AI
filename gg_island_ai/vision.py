@@ -1,332 +1,140 @@
+"""Conservative OCR-first game recognition for GG Island.
 
-import os
+Color alone is never used to decide which mini-game is active. This prevents
+orange UI decorations from triggering target clicks. Unknown/ambiguous screens
+are returned as unknown and must not generate input.
+"""
+from __future__ import annotations
+
 import re
-import sys
-from pathlib import Path
+from typing import Optional
 
 import cv2
 import numpy as np
 
-
-GAME_KEYWORDS = {
-    "reaction": ["초록불", "반응", "빨간불", "초록 신호", "green light"],
-    "aim": ["에임", "과녁", "타겟", "표적", "aim"],
-    "tracking": ["트래킹", "추적", "따라가기", "tracking"],
-    "skip": ["스킵", "스킵키", "누르세요", "키를 누", "press key"],
-    "color": ["색", "헷갈림", "글자", "색깔", "color"],
-    "spam": ["연타", "10초", "클릭", "빠르게 누", "spam"],
+# Distinctive phrases only. Generic words such as '키', '색', or '클릭' are
+# deliberately excluded because they occur in unrelated UI text.
+GAME_PHRASES = {
+    "reaction": ("초록불", "빨간불", "반응속도", "초록 신호", "초록색이 되면"),
+    "aim": ("과녁", "표적", "에임", "타깃", "타겟 맞추"),
+    "tracking": ("트래킹", "움직이는 표적", "표적을 따라", "타깃을 따라", "추적 게임"),
+    "skip": ("스킵키", "나타나는 키", "키를 입력", "키를 누르", "키보드 입력"),
+    "color": ("글자 색", "글씨 색", "글자색", "색깔 고르", "색을 고르", "글씨의 색"),
+    "spam": ("연타", "빠르게 클릭", "여러 번 클릭", "반복 클릭", "클릭 횟수"),
 }
 
 
-def _base_dir():
-    return Path(
-        getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])
-    )
-
-
-def _configure_tesseract(pytesseract):
-    base = _base_dir()
-    bundled = base / "tesseract" / "tesseract.exe"
-
-    if bundled.exists():
-        pytesseract.pytesseract.tesseract_cmd = str(bundled)
-        tessdata = base / "tesseract"
-        os.environ["TESSDATA_PREFIX"] = str(tessdata)
-
-
-def _prepare_images(img):
-    height, width = img.shape[:2]
-
-    scale = 2 if max(width, height) < 1600 else 1
-
+def _prepare_ocr(img: np.ndarray) -> np.ndarray:
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    h, w = gray.shape[:2]
+    scale = 2 if max(h, w) < 1800 else 1
     if scale > 1:
-        enlarged = cv2.resize(
-            img,
-            None,
-            fx=scale,
-            fy=scale,
-            interpolation=cv2.INTER_CUBIC,
-        )
-    else:
-        enlarged = img
-
-    gray = cv2.cvtColor(enlarged, cv2.COLOR_BGR2GRAY)
-
-    gray = cv2.convertScaleAbs(
-        gray,
-        alpha=1.35,
-        beta=10,
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    # Keep both light and dark text reasonably legible.
+    gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    return cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY, 31, 11
     )
 
-    threshold = cv2.threshold(
-        gray,
-        0,
-        255,
-        cv2.THRESH_BINARY + cv2.THRESH_OTSU,
-    )[1]
 
-    return [enlarged, gray, threshold]
-
-
-def _ocr_text(img):
+def _ocr_text(img: np.ndarray) -> str:
     try:
         import pytesseract
-
-        _configure_tesseract(pytesseract)
-
-        images = _prepare_images(img)
-        results = []
-
-        for prepared in images:
-            try:
-                text = pytesseract.image_to_string(
-                    prepared,
-                    lang="kor+eng",
-                    config="--oem 3 --psm 11",
-                )
-                if text.strip():
-                    results.append(text.lower())
-            except Exception:
-                try:
-                    text = pytesseract.image_to_string(
-                        prepared,
-                        lang="eng",
-                        config="--oem 3 --psm 11",
-                    )
-                    if text.strip():
-                        results.append(text.lower())
-                except Exception:
-                    pass
-
-        if results:
-            return max(results, key=len), "OCR 정상"
-
-        return "", "OCR 결과 없음: 화면 글자 또는 언어 데이터를 확인하세요."
-
-    except Exception as e:
-        return "", f"OCR 오류: {type(e).__name__}: {e}"
-
-
-def orange_targets(img, min_area=45):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-
-    mask = cv2.inRange(
-        hsv,
-        np.array([5, 100, 100]),
-        np.array([28, 255, 255]),
-    )
-
-    mask = cv2.morphologyEx(
-        mask,
-        cv2.MORPH_OPEN,
-        np.ones((3, 3), np.uint8),
-    )
-
-    contours, _ = cv2.findContours(
-        mask,
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_SIMPLE,
-    )
-
-    targets = []
-
-    for contour in contours:
-        area = cv2.contourArea(contour)
-
-        if area < min_area:
-            continue
-
-        (x, y), radius = cv2.minEnclosingCircle(contour)
-
-        if radius < 4:
-            continue
-
-        perimeter = cv2.arcLength(contour, True)
-
-        if perimeter <= 0:
-            continue
-
-        circularity = (
-            4 * np.pi * area / (perimeter * perimeter)
+        prepared = _prepare_ocr(img)
+        text = pytesseract.image_to_string(
+            prepared, lang="kor+eng", config="--oem 3 --psm 6"
         )
-
-        targets.append(
-            (
-                int(x),
-                int(y),
-                float(area),
-                float(radius),
-                float(circularity),
-            )
-        )
-
-    return sorted(
-        targets,
-        key=lambda item: item[2],
-        reverse=True,
-    )
+        return re.sub(r"\s+", " ", text).strip().lower()
+    except Exception:
+        return ""
 
 
-def green_signal(img, min_area=100):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-
-    mask = cv2.inRange(
-        hsv,
-        np.array([35, 70, 70]),
-        np.array([90, 255, 255]),
-    )
-
-    mask = cv2.morphologyEx(
-        mask,
-        cv2.MORPH_OPEN,
-        np.ones((5, 5), np.uint8),
-    )
-
-    count = cv2.countNonZero(mask)
-
-    if count < min_area:
-        return None
-
-    moments = cv2.moments(mask)
-
-    if moments["m00"] <= 0:
-        return None
-
-    return (
-        int(moments["m10"] / moments["m00"]),
-        int(moments["m01"] / moments["m00"]),
-    )
-
-
-def _visual_classify(img):
-    height, width = img.shape[:2]
-    total_pixels = height * width
-
-    # 주황색 원형 타깃 후보
-    targets = orange_targets(img, min_area=45)
-
-    valid_targets = [
-        target for target in targets
-        if target[4] >= 0.35
-    ]
-
-    if valid_targets:
-        return (
-            "aim",
-            0.74,
-            f"주황색 타깃 후보 {len(valid_targets)}개 감지",
-        )
-
-    # 초록색 신호 후보
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-
-    green_mask = cv2.inRange(
-        hsv,
-        np.array([35, 70, 90]),
-        np.array([90, 255, 255]),
-    )
-
-    green_count = cv2.countNonZero(green_mask)
-    green_ratio = green_count / max(1, total_pixels)
-
-    if green_count >= 120 and 0.0003 <= green_ratio <= 0.04:
-        point = green_signal(img, min_area=100)
-
-        if point:
-            return (
-                "reaction",
-                0.74,
-                "초록색 신호 후보 감지",
-            )
-
-    return None
-
-
-def classify(img):
-    if img is None or img.size == 0:
+def classify(img: np.ndarray):
+    """Return (game, confidence, evidence). Never guess from color alone."""
+    if img is None or not isinstance(img, np.ndarray) or img.size == 0:
         return "unknown", 0.0, "화면 이미지가 비어 있습니다."
 
-    text, ocr_status = _ocr_text(img)
+    text = _ocr_text(img)
+    if not text:
+        return "unknown", 0.0, "OCR 결과 없음 — 게임 판별 및 자동 입력 보류"
 
-    scores = {}
+    matches = {}
+    for game, phrases in GAME_PHRASES.items():
+        found = [phrase for phrase in phrases if phrase in text]
+        if found:
+            matches[game] = found
 
-    for game, words in GAME_KEYWORDS.items():
-        scores[game] = sum(
-            1 for word in words
-            if word.lower() in text
-        )
+    if not matches:
+        return "unknown", 0.0, f"인식 문구: {text[:180]} / 판별 근거 부족"
 
-    best = max(scores, key=scores.get)
-    best_score = scores[best]
+    # A single distinctive phrase is only a candidate. Require two separate
+    # phrases before enabling automated actions.
+    ranked = sorted(matches.items(), key=lambda item: len(item[1]), reverse=True)
+    best_game, best_hits = ranked[0]
+    if len(ranked) > 1 and len(ranked[1][1]) == len(best_hits):
+        return "unknown", 0.0, f"복수 게임 후보 충돌: {matches}"
+    if len(best_hits) < 2:
+        return "unknown", 0.0, f"후보 {best_game}: 근거 1개뿐이라 자동 입력 보류 ({best_hits})"
 
-    if best_score > 0:
-        second_score = sorted(
-            scores.values(),
-            reverse=True,
-        )[1]
-
-        confidence = min(
-            0.96,
-            0.72 + 0.06 * (best_score - 1),
-        )
-
-        if best_score == second_score:
-            confidence = min(confidence, 0.70)
-
-        detail = (
-            f"OCR: {best} / 점수 {best_score} / "
-            f"인식 문구: {text.strip().replace(chr(10), ' ')[:100]}"
-        )
-
-        return best, confidence, detail
-
-    visual_result = _visual_classify(img)
-
-    if visual_result:
-        game, confidence, detail = visual_result
-        return game, confidence, detail
-
-    return (
-        "unknown",
-        0.0,
-        f"{ocr_status} / 화면 유형을 확정하지 못했습니다.",
-    )
+    confidence = min(0.95, 0.78 + 0.06 * (len(best_hits) - 2))
+    return best_game, confidence, f"OCR 근거 {best_hits} / 전체 문구: {text[:140]}"
 
 
-def highlighted_key(img):
+def orange_targets(img: np.ndarray, min_area: int = 45):
+    if img is None or img.size == 0:
+        return []
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array([5, 125, 110]), np.array([24, 255, 255]))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    targets = []
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < max(45, int(min_area)):
+            continue
+        perimeter = cv2.arcLength(contour, True)
+        if perimeter <= 0:
+            continue
+        circularity = 4.0 * np.pi * area / (perimeter * perimeter)
+        (x, y), radius = cv2.minEnclosingCircle(contour)
+        # Ignore elongated orange bars, text fragments, and tiny highlights.
+        if radius >= 6 and circularity >= 0.48:
+            targets.append((int(x), int(y), float(area), float(radius)))
+    return sorted(targets, key=lambda target: target[2], reverse=True)
+
+
+def green_signal(img: np.ndarray, min_area: int = 100):
+    if img is None or img.size == 0:
+        return None
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array([38, 95, 90]), np.array([88, 255, 255]))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    count = cv2.countNonZero(mask)
+    if count < max(100, int(min_area)):
+        return None
+    moments = cv2.moments(mask)
+    if moments["m00"] <= 0:
+        return None
+    return int(moments["m10"] / moments["m00"]), int(moments["m01"] / moments["m00"])
+
+
+def highlighted_key(img: np.ndarray) -> Optional[str]:
     try:
         import pytesseract
-
-        _configure_tesseract(pytesseract)
-
-        for prepared in _prepare_images(img):
+        data = pytesseract.image_to_data(
+            _prepare_ocr(img), lang="eng",
+            config="--oem 3 --psm 11", output_type=pytesseract.Output.DICT
+        )
+        allowed = set("QWERASDF")
+        for i, raw in enumerate(data.get("text", [])):
+            key = re.sub(r"[^A-Z]", "", str(raw).upper())
             try:
-                data = pytesseract.image_to_data(
-                    prepared,
-                    lang="eng",
-                    config="--oem 3 --psm 11",
-                    output_type=pytesseract.Output.DICT,
-                )
-
-                for i, raw in enumerate(data["text"]):
-                    key = re.sub(
-                        r"[^A-Z]",
-                        "",
-                        raw.upper(),
-                    )
-
-                    try:
-                        confidence = float(data["conf"][i])
-                    except (ValueError, TypeError):
-                        continue
-
-                    if key in list("QWERASDF") and confidence >= 45:
-                        return key[0]
-
-            except Exception:
+                confidence = float(data["conf"][i])
+            except (ValueError, TypeError, KeyError):
                 continue
-
+            if len(key) == 1 and key in allowed and confidence >= 70:
+                return key
     except Exception:
         return None
-
     return None
