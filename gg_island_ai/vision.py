@@ -1,6 +1,6 @@
 
 # -*- coding: utf-8 -*-
-"""GG Island AI - screen recognition and OCR"""
+"""GG Island AI - Screen Recognition and OCR"""
 
 import os
 import shutil
@@ -15,9 +15,9 @@ except ImportError:
     pytesseract = None
 
 
-# --------------------------------------------------
-# Tesseract 자동 경로 설정
-# --------------------------------------------------
+# ==================================================
+# TESSERACT 자동 경로 설정
+# ==================================================
 
 def setup_tesseract():
     if pytesseract is None:
@@ -45,9 +45,9 @@ def setup_tesseract():
 TESSERACT_READY = setup_tesseract()
 
 
-# --------------------------------------------------
-# OCR
-# --------------------------------------------------
+# ==================================================
+# OCR 화면 글자 읽기
+# ==================================================
 
 def read_screen_text(frame):
     if pytesseract is None or not TESSERACT_READY:
@@ -90,31 +90,36 @@ def read_screen_text(frame):
         return ""
 
 
-# --------------------------------------------------
+# ==================================================
 # 게임 종류 판별
-# --------------------------------------------------
+# ==================================================
 
 GAME_WORDS = {
     "reaction": [
-        "반응", "초록색", "신호", "green signal",
-        "reaction", "반응속도"
+        "반응", "초록색", "신호",
+        "green signal", "reaction", "반응속도"
     ],
+
     "aim": [
-        "과녁", "표적", "조준", "target",
-        "aim", "맞추기"
+        "과녁", "표적", "조준",
+        "target", "aim", "맞추기"
     ],
+
     "tracking": [
         "따라가기", "추적", "움직이는",
         "tracking", "follow"
     ],
+
     "skip": [
         "키보드", "키를 누르", "누르세요",
         "keyboard", "press key"
     ],
+
     "spam": [
-        "연속 클릭", "빠르게 클릭", "클릭하세요",
-        "spam", "click rapidly"
+        "연속 클릭", "빠르게 클릭",
+        "클릭하세요", "spam", "click rapidly"
     ],
+
     "color": [
         "색깔", "색상", "글자 색",
         "color", "colour"
@@ -125,8 +130,22 @@ GAME_WORDS = {
 def classify(frame):
     text = read_screen_text(frame)
 
+    # 빨간색 테두리 + 노란색 중앙 과녁 우선 확인
+    targets = red_yellow_targets(frame)
+
+    if len(targets) >= 1:
+        return (
+            "aim",
+            0.82,
+            f"빨간색/노란색 과녁 시각 감지: {len(targets)}개"
+        )
+
     if not text:
-        return "unknown", 0.0, "OCR 결과 없음 — 게임 판별 및 자동 입력 보류"
+        return (
+            "unknown",
+            0.0,
+            "OCR 결과 없음 — 게임 판별 및 자동 입력 보류"
+        )
 
     scores = {}
 
@@ -135,6 +154,7 @@ def classify(frame):
             word for word in words
             if word.lower() in text
         ]
+
         scores[game] = len(matched)
 
     ranked = sorted(
@@ -168,35 +188,52 @@ def classify(frame):
     )
 
 
-# --------------------------------------------------
-# 주황색 표적 탐색
-# --------------------------------------------------
+# ==================================================
+# 빨간색 테두리 + 노란색 중앙 과녁 탐색
+# ==================================================
 
-def orange_targets(frame, min_area=65):
+def red_yellow_targets(frame, min_area=65):
+    if frame is None or frame.size == 0:
+        return []
+
     hsv = cv2.cvtColor(
         frame,
         cv2.COLOR_BGR2HSV
     )
 
-    lower = np.array([5, 100, 100])
-    upper = np.array([25, 255, 255])
-
-    mask = cv2.inRange(
+    # 빨간색 범위 1
+    red1 = cv2.inRange(
         hsv,
-        lower,
-        upper
+        np.array([0, 90, 70]),
+        np.array([12, 255, 255])
+    )
+
+    # 빨간색 범위 2
+    red2 = cv2.inRange(
+        hsv,
+        np.array([168, 90, 70]),
+        np.array([180, 255, 255])
+    )
+
+    red_mask = cv2.bitwise_or(red1, red2)
+
+    # 노란색 중앙 범위
+    yellow_mask = cv2.inRange(
+        hsv,
+        np.array([18, 80, 80]),
+        np.array([42, 255, 255])
     )
 
     kernel = np.ones((3, 3), np.uint8)
 
-    mask = cv2.morphologyEx(
-        mask,
+    red_mask = cv2.morphologyEx(
+        red_mask,
         cv2.MORPH_OPEN,
         kernel
     )
 
     contours, _ = cv2.findContours(
-        mask,
+        red_mask,
         cv2.RETR_EXTERNAL,
         cv2.CHAIN_APPROX_SIMPLE
     )
@@ -229,21 +266,77 @@ def orange_targets(frame, min_area=65):
             contour
         )
 
-        if radius < 4 or radius > 100:
+        if radius < 5 or radius > 100:
+            continue
+
+        cx = int(x)
+        cy = int(y)
+
+        # 중앙 노란색 검사 영역
+        inner_radius = max(
+            2,
+            int(radius * 0.40)
+        )
+
+        y1 = max(0, cy - inner_radius)
+        y2 = min(frame.shape[0], cy + inner_radius + 1)
+
+        x1 = max(0, cx - inner_radius)
+        x2 = min(frame.shape[1], cx + inner_radius + 1)
+
+        yellow_crop = yellow_mask[y1:y2, x1:x2]
+
+        if yellow_crop.size == 0:
+            continue
+
+        yy, xx = np.ogrid[
+            :yellow_crop.shape[0],
+            :yellow_crop.shape[1]
+        ]
+
+        center_x = cx - x1
+        center_y = cy - y1
+
+        center_circle = (
+            (xx - center_x) ** 2 +
+            (yy - center_y) ** 2
+        ) <= inner_radius ** 2
+
+        total_pixels = np.count_nonzero(center_circle)
+
+        if total_pixels == 0:
+            continue
+
+        yellow_pixels = np.count_nonzero(
+            (yellow_crop > 0) & center_circle
+        )
+
+        yellow_ratio = yellow_pixels / total_pixels
+
+        # 중앙 노란색이 충분하지 않으면 제외
+        if yellow_ratio < 0.25:
             continue
 
         targets.append((
-            int(x),
-            int(y),
+            cx,
+            cy,
             int(radius)
         ))
 
     return targets
 
 
-# --------------------------------------------------
+# 기존 자동화 코드와의 호환성 유지
+def orange_targets(frame, min_area=65):
+    return red_yellow_targets(
+        frame,
+        min_area=min_area
+    )
+
+
+# ==================================================
 # 초록색 신호 탐색
-# --------------------------------------------------
+# ==================================================
 
 def green_signal(frame, min_area=120):
     hsv = cv2.cvtColor(
@@ -287,14 +380,18 @@ def green_signal(frame, min_area=120):
             moments["m01"] / moments["m00"]
         )
 
-        signals.append((x, y, int(area)))
+        signals.append((
+            x,
+            y,
+            int(area)
+        ))
 
     return signals
 
 
-# --------------------------------------------------
+# ==================================================
 # 화면에 표시된 키 인식
-# --------------------------------------------------
+# ==================================================
 
 def highlighted_key(frame):
     if pytesseract is None or not TESSERACT_READY:
@@ -322,9 +419,7 @@ def highlighted_key(frame):
             word = word.strip().upper()
 
             try:
-                confidence = float(
-                    data["conf"][i]
-                )
+                confidence = float(data["conf"][i])
             except Exception:
                 continue
 
