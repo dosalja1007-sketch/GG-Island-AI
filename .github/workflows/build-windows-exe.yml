@@ -27,7 +27,7 @@ jobs:
 
       - name: Build EXE
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name GGIslandAI main.py
+          pyinstaller --noconfirm --clean --onefile --windowed --name GGIslandAI --add-data "config.json;." --collect-all cv2 --collect-all mss --collect-all pyautogui --collect-all pynput main.py
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4
