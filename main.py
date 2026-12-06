@@ -1,155 +1,280 @@
-def _capture_loop(self):
-        """Worker thread. All capture initialization is inside the exception guard."""
-        try:
-            with self.mss.mss() as sct:
-                monitors = sct.monitors
-                if not monitors or len(monitors) < 2:
-                    raise RuntimeError("화면 캡처 장치에서 모니터 정보를 가져오지 못했습니다.")
 
-                requested = int(self.config.get("monitor", 1))
-                idx = requested if 0 <= requested < len(monitors) else 1
-                if idx == 0:
-                    # Index 0 is the virtual combined desktop; valid but can be large.
-                    self.log("모니터 설정: 전체 가상 화면(모든 모니터)")
-                elif requested != idx:
-                    self.log(f"설정된 모니터 {requested}번이 없어 {idx}번 모니터를 사용합니다.", error=True)
-                mon = monitors[idx]
-                self.log(
-                    f"화면 캡처 성공: 모니터 {idx} / {mon['width']}x{mon['height']} / "
-                    f"좌표 ({mon['left']}, {mon['top']})",
-                    success=True,
-                )
-                self.ui_queue.put(("capture", f"화면 캡처: 정상 ({mon['width']} x {mon['height']})"))
-                self._set_status("상태: 화면 분석 실행 중")
+import json
+import time
+import threading
+import tkinter as tk
+import sys
 
-                fps = max(1.0, min(30.0, float(self.config.get("capture_fps", 8))))
-                delay = 1.0 / fps
-                while self.running and not self.stop_event.is_set():
-                    tick = time.monotonic()
-                    raw = self.np.array(sct.grab(mon))
-                    if raw.size == 0:
-                        raise RuntimeError("캡처된 화면 이미지가 비어 있습니다.")
-                    frame = self.cv2.cvtColor(raw, self.cv2.COLOR_BGRA2BGR)
-                    if frame is None or frame.size == 0:
-                        raise RuntimeError("화면 이미지를 OpenCV 형식으로 변환하지 못했습니다.")
+from pathlib import Path
+from tkinter import ttk, messagebox
 
-                    self.frame_count += 1
-                    game, conf, detail = self.classify(frame)
-                    self.last_detail = str(detail)
-                    label = f"게임 감지: {game}  |  신뢰도: {float(conf):.2f}"
-                    self.ui_queue.put(("game", label))
+import cv2
+import numpy as np
+import mss
 
-                    # Avoid flooding the log; report first frame and periodic progress.
-                    if self.frame_count == 1:
-                        self.log(f"첫 프레임 분석 완료: {frame.shape[1]}x{frame.shape[0]} / {detail}", success=True)
-                    elif self.frame_count % 100 == 0:
-                        self.log(f"분석 진행 중: {self.frame_count}프레임 / 마지막 결과: {game} ({conf:.2f})")
+from pynput import keyboard
+from gg_island_ai.vision import classify
+from gg_island_ai.automation import AutoPlayer
 
-                    if self.auto_enabled and self.player:
-                        min_conf = float(self.config.get("thresholds", {}).get("min_game_confidence", 0.72))
-                        if float(conf) >= min_conf:
-                            self.player.act(game, frame, mon)
-                        elif self.frame_count % 40 == 0:
-                            self.log("게임 판별 신뢰도가 낮아 자동 입력을 보류합니다.")
 
-                    elapsed = time.monotonic() - tick
-                    wait = max(0.0, delay - elapsed)
-                    if wait:
-                        self.stop_event.wait(wait)
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("GG Island AI Auto Player")
+        self.root.geometry("720x510")
 
-            if self.stop_event.is_set() or not self.running:
-                self.log(f"분석이 정상 종료되었습니다. 총 {self.frame_count}프레임 처리")
-        except Exception as exc:
-            self.running = False
-            self.auto_enabled = False
-            self.stop_event.set()
-            self.log("화면 분석 시작/실행 실패: " + repr(exc), error=True)
-            self.log(traceback.format_exc(), error=True)
-            self.ui_queue.put(("capture", "화면 캡처: 실패 — 위 오류 로그 확인"))
-            self._set_status("상태: 오류로 분석이 중단됨")
-            self.ui_queue.put(("running", False))
-        finally:
-            if not self.running:
-                self.ui_queue.put(("running", False))
-
-    def copy_diagnostics(self):
-    def copy_diagnostics(self):
-        info = [
-            f"OS: {os.name}",
-            f"Python runtime: {sys.version}",
-            f"Frozen EXE: {getattr(sys, 'frozen', False)}",
-            f"Executable: {sys.executable}",
-            f"App directory: {app_base_dir()}",
-            f"Running: {self.running}",
-            f"Frames: {self.frame_count}",
-            f"Last analysis detail: {self.last_detail}",
-        ]
-
-        try:
-            import cv2
-            info.append(f"OpenCV: {cv2.__version__}")
-        except Exception as e:
-            info.append(f"OpenCV error: {e!r}")
-
-        try:
-            import mss
-            info.append(f"mss: {getattr(mss, '__version__', 'available')}")
-        except Exception as e:
-            info.append(f"mss error: {e!r}")
-
-        try:
-            import pytesseract
-            info.append(
-                f"pytesseract: available; "
-                f"tesseract_cmd={pytesseract.pytesseract.tesseract_cmd}"
-            )
-            try:
-                info.append(
-                    "Tesseract version: "
-                    + str(pytesseract.get_tesseract_version())
-                )
-            except Exception as e:
-                info.append(f"Tesseract executable error: {e!r}")
-        except Exception as e:
-            info.append(f"pytesseract error: {e!r}")
-
-        payload = "\n".join(info)
-        self.root.clipboard_clear()
-        self.root.clipboard_append(payload)
-        self.log(
-            "진단 정보가 클립보드에 복사되었습니다. 메모장에 붙여넣을 수 있습니다.",
-            success=True,
+        config_path = (
+            Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+            / "config.json"
         )
 
-    def close(self):
+        with open(config_path, "r", encoding="utf-8") as f:
+            self.config = json.load(f)
+
         self.running = False
-        self.stop_event.set()
-        if self.player:
-            try:
-                self.player.stop()
-            except Exception:
-                pass
-        if self.hotkey_listener:
-            try:
-                self.hotkey_listener.stop()
-            except Exception:
-                pass
+        self.auto_enabled = False
+        self.monitor = None
+
+        self.player = AutoPlayer(self.config, self.log)
+
+        self._build()
+
+        self.hotkey_listener = keyboard.Listener(
+            on_press=self._on_key
+        )
+        self.hotkey_listener.daemon = True
+        self.hotkey_listener.start()
+
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+        self.log("준비 완료. 게임 화면을 띄운 뒤 화면 분석을 시작하세요.")
+        self.log("F8: 자동 입력 긴급 정지 / 창의 자동 플레이 버튼으로 재시작")
+
+    def _build(self):
+        outer = ttk.Frame(self.root, padding=14)
+        outer.pack(fill="both", expand=True)
+
+        ttk.Label(
+            outer,
+            text="GG Island AI Auto Player",
+            font=("맑은 고딕", 17, "bold")
+        ).pack(anchor="w")
+
+        ttk.Label(
+            outer,
+            text="6개 미니게임 화면 감지 · 자동 입력 실험용"
+        ).pack(anchor="w", pady=(0, 12))
+
+        row = ttk.Frame(outer)
+        row.pack(fill="x", pady=4)
+
+        ttk.Button(
+            row,
+            text="화면 분석 시작",
+            command=self.start
+        ).pack(side="left", padx=(0, 6))
+
+        ttk.Button(
+            row,
+            text="분석 중지",
+            command=self.stop
+        ).pack(side="left", padx=6)
+
+        self.auto_btn = ttk.Button(
+            row,
+            text="자동 플레이 켜기",
+            command=self.toggle_auto
+        )
+        self.auto_btn.pack(side="left", padx=6)
+
+        ttk.Button(
+            row,
+            text="F8 긴급 정지",
+            command=self.emergency_stop
+        ).pack(side="left", padx=6)
+
+        self.game_var = tk.StringVar(value="감지 대기")
+
+        ttk.Label(
+            outer,
+            textvariable=self.game_var,
+            font=("맑은 고딕", 13, "bold")
+        ).pack(anchor="w", pady=8)
+
+        self.status_var = tk.StringVar(value="자동 플레이 꺼짐")
+
+        ttk.Label(
+            outer,
+            textvariable=self.status_var
+        ).pack(anchor="w")
+
+        self.logbox = tk.Text(
+            outer,
+            height=18,
+            wrap="word",
+            state="disabled"
+        )
+        self.logbox.pack(
+            fill="both",
+            expand=True,
+            pady=(10, 0)
+        )
+
+        ttk.Label(
+            outer,
+            text="주의: OCR/Tesseract가 없으면 일부 게임 판별 및 키 인식이 제한됩니다."
+        ).pack(anchor="w", pady=(8, 0))
+
+    def log(self, msg):
+        def write():
+            self.logbox.configure(state="normal")
+
+            self.logbox.insert(
+                "end",
+                time.strftime("[%H:%M:%S] ") + msg + "\n"
+            )
+
+            self.logbox.see("end")
+            self.logbox.configure(state="disabled")
+
+        self.root.after(0, write)
+
+    def start(self):
+        if self.running:
+            return
+
+        self.running = True
+
+        threading.Thread(
+            target=self.loop,
+            daemon=True
+        ).start()
+
+        self.log("화면 분석 시작")
+
+    def stop(self):
+        self.running = False
+        self.player.stop()
+
+        self.status_var.set("분석 중지")
+        self.log("분석 중지")
+
+    def toggle_auto(self):
+        self.auto_enabled = not self.auto_enabled
+
+        if self.auto_enabled:
+            self.player.reset()
+
+            self.auto_btn.configure(
+                text="자동 플레이 끄기"
+            )
+
+            self.status_var.set("자동 플레이 켜짐")
+            self.log("자동 입력 활성화")
+
+        else:
+            self.player.stop()
+
+            self.auto_btn.configure(
+                text="자동 플레이 켜기"
+            )
+
+            self.status_var.set("자동 플레이 꺼짐")
+            self.log("자동 입력 비활성화")
+
+    def emergency_stop(self):
+        self.auto_enabled = False
+        self.player.stop()
+
+        self.root.after(
+            0,
+            lambda: self.auto_btn.configure(
+                text="자동 플레이 켜기"
+            )
+        )
+
+        self.root.after(
+            0,
+            lambda: self.status_var.set("F8 긴급 정지됨")
+        )
+
+        self.log("긴급 정지 — 모든 자동 입력 중단")
+
+    def _on_key(self, key):
+        if key == keyboard.Key.f8:
+            self.emergency_stop()
+
+    def loop(self):
+        with mss.mss() as sct:
+            monitors = sct.monitors
+
+            idx = min(
+                max(1, int(self.config.get("monitor", 1))),
+                len(monitors) - 1
+            )
+
+            mon = monitors[idx]
+            self.monitor = mon
+
+            while self.running:
+                try:
+                    raw = np.array(sct.grab(mon))
+
+                    frame = cv2.cvtColor(
+                        raw,
+                        cv2.COLOR_BGRA2BGR
+                    )
+
+                    game, conf, detail = classify(frame)
+
+                    label = (
+                        f"감지: {game} / 신뢰도 {conf:.2f}"
+                    )
+
+                    self.root.after(
+                        0,
+                        lambda s=label: self.game_var.set(s)
+                    )
+
+                    if (
+                        self.auto_enabled
+                        and conf >= self.config["thresholds"]["min_game_confidence"]
+                    ):
+                        self.player.act(game, frame, mon)
+
+                    elif (
+                        self.auto_enabled
+                        and game == "aim_or_tracking"
+                    ):
+                        self.log(
+                            "게임 종류 불확실 — 자동 입력 보류"
+                        )
+
+                    time.sleep(
+                        max(
+                            0.03,
+                            1.0 / float(
+                                self.config.get("capture_fps", 12)
+                            )
+                        )
+                    )
+
+                except Exception as e:
+                    self.log(f"오류: {e}")
+                    time.sleep(0.5)
+
+    def close(self):
+        self.stop()
+
+        try:
+            self.hotkey_listener.stop()
+        except Exception:
+            pass
+
         self.root.destroy()
 
 
-def main():
-    root = tk.Tk()
-    try:
-        App(root)
-    except Exception as exc:
-        messagebox.showerror("GG Island AI 시작 오류", f"프로그램 초기화 실패:\n{exc}\n\n{traceback.format_exc()}")
-        try:
-            root.destroy()
-        except Exception:
-            pass
-        return
-    root.mainloop()
-
-
 if __name__ == "__main__":
-    main()
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
