@@ -73,6 +73,7 @@ def _capture_loop(self):
                 self.ui_queue.put(("running", False))
 
     def copy_diagnostics(self):
+    def copy_diagnostics(self):
         info = [
             f"OS: {os.name}",
             f"Python runtime: {sys.version}",
@@ -83,29 +84,42 @@ def _capture_loop(self):
             f"Frames: {self.frame_count}",
             f"Last analysis detail: {self.last_detail}",
         ]
+
         try:
             import cv2
             info.append(f"OpenCV: {cv2.__version__}")
         except Exception as e:
             info.append(f"OpenCV error: {e!r}")
+
         try:
             import mss
             info.append(f"mss: {getattr(mss, '__version__', 'available')}")
         except Exception as e:
             info.append(f"mss error: {e!r}")
+
         try:
             import pytesseract
-            info.append(f"pytesseract: available; tesseract_cmd={pytesseract.pytesseract.tesseract_cmd}")
+            info.append(
+                f"pytesseract: available; "
+                f"tesseract_cmd={pytesseract.pytesseract.tesseract_cmd}"
+            )
             try:
-                info.append("Tesseract version: " + str(pytesseract.get_tesseract_version()))
+                info.append(
+                    "Tesseract version: "
+                    + str(pytesseract.get_tesseract_version())
+                )
             except Exception as e:
                 info.append(f"Tesseract executable error: {e!r}")
         except Exception as e:
             info.append(f"pytesseract error: {e!r}")
+
         payload = "\n".join(info)
         self.root.clipboard_clear()
         self.root.clipboard_append(payload)
-        self.log("진단 정보가 클립보드에 복사되었습니다. 메모장에 붙여넣을 수 있습니다.", success=True)
+        self.log(
+            "진단 정보가 클립보드에 복사되었습니다. 메모장에 붙여넣을 수 있습니다.",
+            success=True,
+        )
 
     def close(self):
         self.running = False
