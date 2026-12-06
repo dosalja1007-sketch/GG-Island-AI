@@ -1,0 +1,75 @@
+
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller pytesseract
+
+      - name: Install Tesseract
+        shell: pwsh
+        run: |
+          choco install tesseract --yes --no-progress
+
+          $source = "C:\Program Files\Tesseract-OCR"
+          $target = "$env:GITHUB_WORKSPACE\tesseract"
+
+          if (!(Test-Path "$source\tesseract.exe")) {
+            throw "Tesseract installation not found"
+          }
+
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          Copy-Item "$source\*" $target -Recurse -Force
+
+      - name: Install Korean OCR data
+        shell: pwsh
+        run: |
+          $data = "$env:GITHUB_WORKSPACE\tesseract\tessdata"
+
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+
+          Invoke-WebRequest `
+            -Uri "https://github.com/tesseract-ocr/tessdata_fast/raw/main/kor.traineddata" `
+            -OutFile "$data\kor.traineddata"
+
+          if (!(Test-Path "$data\eng.traineddata")) {
+            Invoke-WebRequest `
+              -Uri "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata" `
+              -OutFile "$data\eng.traineddata"
+          }
+
+          if (!(Test-Path "$data\kor.traineddata")) {
+            throw "Korean OCR data installation failed"
+          }
+
+      - name: Build EXE
+        shell: cmd
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name GGIslandAI --add-data "config.json;." --add-data "tesseract;tesseract" --collect-all cv2 --collect-all mss --collect-all pyautogui --collect-all pynput --collect-all pytesseract --hidden-import pytesseract main.py
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: GGIslandAI-Windows
+          path: dist/GGIslandAI.exe
+          if-no-files-found: error
