@@ -1,6 +1,6 @@
 {
   "monitor": 1,
-  "capture_fps": 12,
+  "capture_fps": 30,
   "automation_enabled_on_start": false,
   "safe_mode": true,
   "regions": {
@@ -25,7 +25,8 @@
   },
   "thresholds": {
     "min_game_confidence": 0.78,
-    "orange_area_min": 65,
+    "target_area_min": 28,
+    "orange_area_min": 28,
     "green_area_min": 120
   }
 }
