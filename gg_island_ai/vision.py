@@ -1,220 +1,137 @@
-# -*- coding: utf-8 -*-
-"""GG Island AI - adaptive target detection and OCR."""
 import os
-import shutil
 import time
-from pathlib import Path
-
 import cv2
 import numpy as np
 
-try:
-    import pytesseract
-except ImportError:
-    pytesseract = None
+_TESSERACT_READY = False
+_OCR_CACHE = ("", 0.0)
 
-
-def setup_tesseract():
-    if pytesseract is None:
-        return False
-    paths = [
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-        str(Path.home() / "AppData/Local/Tesseract-OCR/tesseract.exe"),
-    ]
-    found = shutil.which("tesseract")
-    if found:
-        paths.insert(0, found)
-    for path in paths:
-        if os.path.isfile(path):
-            pytesseract.pytesseract.tesseract_cmd = path
-            return True
-    return False
-
-
-TESSERACT_READY = setup_tesseract()
-
-# OCR은 게임 유형 판별용으로만 사용하고, 과녁 감지 경로에서는 호출하지 않는다.
-_OCR_CACHE = {"time": 0.0, "text": ""}
-_OCR_INTERVAL = 0.65
-
-
-def read_screen_text(frame, force=False):
-    if pytesseract is None or not TESSERACT_READY:
-        return ""
-    now = time.monotonic()
-    if not force and now - _OCR_CACHE["time"] < _OCR_INTERVAL:
-        return _OCR_CACHE["text"]
+def _setup_tesseract():
+    global _TESSERACT_READY
+    if _TESSERACT_READY:
+        return
     try:
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        # 전체 확대는 처리 지연을 늘리므로 기본은 원본 해상도로 OCR
-        try:
-            result = pytesseract.image_to_string(
-                gray, lang="kor+eng", config="--psm 11"
-            )
-        except Exception:
-            result = pytesseract.image_to_string(
-                gray, lang="eng", config="--psm 11"
-            )
-        _OCR_CACHE["text"] = result.lower().strip()
-        _OCR_CACHE["time"] = now
-        return _OCR_CACHE["text"]
+        import pytesseract
+        candidates = [
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tesseract-OCR", "tesseract.exe"),
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        ]
+        for path in candidates:
+            if os.path.isfile(path):
+                pytesseract.pytesseract.tesseract_cmd = path
+                break
     except Exception:
-        _OCR_CACHE["time"] = now
-        return _OCR_CACHE["text"]
+        pass
+    _TESSERACT_READY = True
 
-
-GAME_WORDS = {
-    "reaction": ["반응", "초록색", "신호", "green signal", "reaction", "반응속도"],
-    "aim": ["과녁", "표적", "조준", "target", "aim", "맞추기"],
-    "tracking": ["따라가기", "추적", "움직이는", "tracking", "follow"],
-    "skip": ["키보드", "키를 누르", "누르세요", "keyboard", "press key"],
-    "spam": ["연속 클릭", "빠르게 클릭", "클릭하세요", "spam", "click rapidly"],
-    "color": ["색깔", "색상", "글자 색", "color", "colour"],
-}
-
-
-def red_yellow_targets(frame, min_area=5):
-    """가변 크기의 빨간색 외곽 + 노란색 중심 과녁을 찾는다.
-    반환값은 [(center_x, center_y, radius), ...]이며 입력 frame 기준 좌표다.
-    """
-    if frame is None or frame.size == 0:
+def _target_candidates(frame, min_area=5):
+    """Return [(x, y, radius, score)] using yellow centers constrained by nearby red ring pixels."""
+    if frame is None or not hasattr(frame, "shape") or frame.size == 0:
         return []
     h, w = frame.shape[:2]
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
 
-    # 빨강은 HSV hue의 양 끝에 걸쳐 있어 두 구간을 합친다.
-    red_low = cv2.inRange(hsv, np.array([0, 45, 40]), np.array([14, 255, 255]))
-    red_high = cv2.inRange(hsv, np.array([166, 45, 40]), np.array([180, 255, 255]))
-    red = cv2.bitwise_or(red_low, red_high)
+    # Red ring wraps around hue 0/180; yellow center is detected separately.
+    red1 = cv2.inRange(hsv, np.array([0, 65, 65]), np.array([13, 255, 255]))
+    red2 = cv2.inRange(hsv, np.array([167, 65, 65]), np.array([180, 255, 255]))
+    red = cv2.bitwise_or(red1, red2)
+    yellow = cv2.inRange(hsv, np.array([15, 65, 90]), np.array([42, 255, 255]))
 
-    # 노란 중심의 색상 범위는 화면 밝기 변화에 조금 여유를 둔다.
-    yellow = cv2.inRange(hsv, np.array([13, 40, 45]), np.array([48, 255, 255]))
+    # A very light blur suppresses single-pixel noise without erasing tiny targets.
+    yellow = cv2.medianBlur(yellow, 3) if min(h, w) >= 3 else yellow
+    count, labels, stats, cents = cv2.connectedComponentsWithStats(yellow, 8)
+    found = []
+    frame_min = max(3.0, min(h, w) * 0.0015)
+    frame_max = max(frame_min + 2.0, min(h, w) * 0.12)
 
-    # 작은 과녁은 3x3 opening만으로도 사라질 수 있어 원본 마스크를 유지한다.
-    contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    min_radius = max(1.5, min(h, w) * 0.0012)
-    max_radius = max(12.0, min(h, w) * 0.22)
-    candidates = []
-
-    for contour in contours:
-        area = cv2.contourArea(contour)
-        if area < min_area:
+    for i in range(1, count):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < max(2, int(min_area)):
             continue
-        perimeter = cv2.arcLength(contour, True)
-        if perimeter <= 0:
-            continue
-        circularity = 4.0 * np.pi * area / (perimeter * perimeter)
-        if circularity < 0.12:
-            continue
+        x0 = int(stats[i, cv2.CC_STAT_LEFT])
+        y0 = int(stats[i, cv2.CC_STAT_TOP])
+        ww = int(stats[i, cv2.CC_STAT_WIDTH])
+        hh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        cx, cy = cents[i]
+        radius = max(ww, hh) * 0.5
 
-        (fx, fy), radius = cv2.minEnclosingCircle(contour)
-        if radius < min_radius or radius > max_radius:
+        if radius < frame_min or radius > frame_max:
             continue
 
-        cx, cy = int(round(fx)), int(round(fy))
-        inner_r = max(1, int(round(radius * 0.48)))
-        x1, x2 = max(0, cx-inner_r), min(w, cx+inner_r+1)
-        y1, y2 = max(0, cy-inner_r), min(h, cy+inner_r+1)
-        patch = yellow[y1:y2, x1:x2]
-        if patch.size == 0:
+        # Require red pixels around the yellow center, but use a forgiving
+        # expanded box so antialiasing and very small targets still pass.
+        pad = max(2, int(radius * 1.8))
+        xa, ya = max(0, x0-pad), max(0, y0-pad)
+        xb, yb = min(w, x0+ww+pad), min(h, y0+hh+pad)
+        red_crop = red[ya:yb, xa:xb]
+        red_pixels = cv2.countNonZero(red_crop)
+        if red_pixels < max(2, int(area * 0.10)):
             continue
 
-        yy, xx = np.ogrid[:patch.shape[0], :patch.shape[1]]
-        disk = ((xx-(cx-x1))**2 + (yy-(cy-y1))**2) <= inner_r**2
-        disk_count = int(np.count_nonzero(disk))
-        if disk_count == 0:
-            continue
-        yellow_ratio = np.count_nonzero((patch > 0) & disk) / disk_count
-        if yellow_ratio < 0.06 or np.count_nonzero((patch > 0) & disk) < 1:
-            continue
+        # Prefer the actual yellow center centroid, not the red ring bounding-box center.
+        found.append((int(round(cx)), int(round(cy)), float(radius), float(area)))
+    return found
 
-        # 빨간색 테두리가 중심 주변에 실제로 존재하는지도 확인한다.
-        outer_r = max(inner_r + 1, int(radius * 0.85))
-        xa, xb = max(0, cx-outer_r), min(w, cx+outer_r+1)
-        ya, yb = max(0, cy-outer_r), min(h, cy+outer_r+1)
-        red_patch = red[ya:yb, xa:xb]
-        if red_patch.size == 0 or cv2.countNonZero(red_patch) < max(2, int(area * 0.08)):
-            continue
-
-        candidates.append((cx, cy, int(round(radius))))
-
-    # 중복 contour 후보를 중심 거리 기준으로 합친다.
-    result = []
-    for item in sorted(candidates, key=lambda p: p[2], reverse=True):
-        x, y, r = item
-        if any((x-px)**2 + (y-py)**2 < max(8, min(r, pr)*0.65)**2
-               for px, py, pr in result):
-            continue
-        result.append(item)
-    return result
-
+def red_yellow_targets(frame, min_area=5):
+    return _target_candidates(frame, min_area)
 
 def orange_targets(frame, min_area=5):
-    """기존 automation.py 호출 호환용 이름. 실제 검출은 빨강/노랑 과녁."""
-    return red_yellow_targets(frame, min_area=min_area)
+    # Backward-compatible function name used by the original main.py.
+    return _target_candidates(frame, min_area)
 
-
-def classify(frame):
-    # 시각적 과녁 감지는 OCR보다 먼저 수행한다.
-    targets = red_yellow_targets(frame)
-    if targets:
-        return "aim", 0.92, f"빨강/노랑 과녁 감지 {len(targets)}개"
-
-    text = read_screen_text(frame)
-    if not text:
-        return "unknown", 0.0, "OCR 결과 없음 — 게임 판별 및 자동 입력 보류"
-
-    scores = {
-        game: sum(1 for word in words if word.lower() in text)
-        for game, words in GAME_WORDS.items()
-    }
-    ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
-    game, score = ranked[0]
-    if score < 2:
-        return "unknown", 0.0, "게임 판별 단서 부족: " + text[:100]
-    if len(ranked) > 1 and score == ranked[1][1]:
-        return "unknown", 0.0, "게임 판별이 모호함: " + text[:100]
-    confidence = min(0.90, 0.78 + score * 0.04)
-    return game, confidence, f"OCR 판별: {game} / {text[:100]}"
-
-
-def green_signal(frame, min_area=120):
+def green_signal(frame, min_area=30):
+    if frame is None or frame.size == 0:
+        return []
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([40, 80, 80]), np.array([90, 255, 255]))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    signals = []
-    for contour in contours:
-        area = cv2.contourArea(contour)
-        if area < min_area:
-            continue
-        m = cv2.moments(contour)
-        if m["m00"]:
-            signals.append((int(m["m10"]/m["m00"]), int(m["m01"]/m["m00"]), int(area)))
-    return signals
-
+    mask = cv2.inRange(hsv, np.array([35, 70, 70]), np.array([90, 255, 255]))
+    n, labels, stats, centers = cv2.connectedComponentsWithStats(mask, 8)
+    out = []
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] >= min_area:
+            out.append((int(centers[i][0]), int(centers[i][1]), int(stats[i, cv2.CC_STAT_AREA])))
+    return out
 
 def highlighted_key(frame):
-    if pytesseract is None or not TESSERACT_READY:
-        return None
+    text, _ = _ocr(frame)
+    import re
+    m = re.search(r"\b([A-Z])\b", text.upper())
+    return m.group(1) if m else None
+
+def _ocr(frame):
+    global _OCR_CACHE
+    now = time.monotonic()
+    if now - _OCR_CACHE[1] < 0.65:
+        return _OCR_CACHE[0], _OCR_CACHE[1]
     try:
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        data = pytesseract.image_to_data(
-            gray, lang="eng", config="--psm 11",
-            output_type=pytesseract.Output.DICT
-        )
-        valid = {"Q", "W", "E", "R", "A", "S", "D", "F"}
-        for i, word in enumerate(data["text"]):
-            word = word.strip().upper()
-            try:
-                conf = float(data["conf"][i])
-            except Exception:
-                continue
-            if word in valid and conf >= 70:
-                x, y = data["left"][i], data["top"][i]
-                ww, hh = data["width"][i], data["height"][i]
-                return word, x + ww//2, y + hh//2
+        _setup_tesseract()
+        import pytesseract
+        h, w = frame.shape[:2]
+        crop = frame[int(h*0.15):int(h*0.90), int(w*0.10):int(w*0.90)]
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        gray = cv2.resize(gray, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+        text = pytesseract.image_to_string(gray, config="--psm 11")
     except Exception:
-        return None
-    return None
+        text = ""
+    _OCR_CACHE = (text, now)
+    return text, now
+
+def classify(frame):
+    if frame is None or frame.size == 0:
+        return "unknown", 0.0, "화면 프레임 없음"
+    targets = _target_candidates(frame, 5)
+    if targets:
+        return "aim", 0.94, f"노랑 중심 과녁 {len(targets)}개 감지"
+    text, _ = _ocr(frame)
+    t = text.lower()
+    if any(k in t for k in ("track", "따라", "추적")):
+        return "tracking", 0.82, "추적 게임 OCR"
+    if any(k in t for k in ("click", "클릭", "target", "과녁")):
+        return "aim", 0.80, "과녁 게임 OCR"
+    if any(k in t for k in ("space", "press", "누르", "키")):
+        return "skip", 0.78, "키 입력 게임 OCR"
+    if any(k in t for k in ("green", "초록", "시작")):
+        return "reaction", 0.76, "반응 게임 OCR"
+    if any(k in t for k in ("click rapidly", "spam", "연타")):
+        return "spam", 0.75, "연타 게임 OCR"
+    return "unknown", 0.0, "게임 판별 단서 부족"
