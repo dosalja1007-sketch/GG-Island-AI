@@ -1,12 +1,6 @@
 # -*- coding: utf-8 -*-
-"""GG Island AI - robust screen-analysis launcher.
+"""GG Island AI - robust screen-analysis launcher."""
 
-This version makes capture/thread/import errors visible in the GUI instead of
-letting the worker thread terminate silently. It remains compatible with the
-existing gg_island_ai.vision.classify and AutoPlayer interfaces.
-"""
-
-import importlib.util
 import json
 import os
 import queue
@@ -22,7 +16,6 @@ APP_TITLE = "GG Island AI Auto Player"
 
 
 def app_base_dir() -> Path:
-    """Directory containing bundled data (PyInstaller) or this source file."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
@@ -46,17 +39,37 @@ def find_config() -> Path:
     )
 
 
-def load_config():
-    path = find_config()
-    with path.open("r", encoding="utf-8-sig") as f:
-        config = json.load(f)
+def apply_default_config(config: dict) -> dict:
     config.setdefault("monitor", 1)
-    config.setdefault("capture_fps", 8)
+    config.setdefault("capture_fps", 30)
+
     config.setdefault("thresholds", {})
     config["thresholds"].setdefault("min_game_confidence", 0.72)
     config["thresholds"].setdefault("green_area_min", 100)
     config["thresholds"].setdefault("orange_area_min", 45)
-    return config, path
+    config["thresholds"].setdefault("green_light_ratio", 0.45)
+    config["thresholds"].setdefault("skill_match_threshold", 0.65)
+
+    config.setdefault("regions", {})
+    config["regions"].setdefault("play_area", [0.256, 0.382, 0.488, 0.460])
+    config["regions"].setdefault("main_button", [0.35, 0.72, 0.30, 0.16])
+    config["regions"].setdefault("answer_area", [0.18, 0.55, 0.64, 0.30])
+    config["regions"].setdefault("green_light_area", [0.256, 0.382, 0.488, 0.460])
+    config["regions"].setdefault("skill_combo_area", [0.340, 0.520, 0.320, 0.140])
+
+    config.setdefault("skills", {})
+    config["skills"].setdefault("allowed_keys", ["q", "w", "e", "r", "a", "s", "d", "f"])
+    config["skills"].setdefault("min_slots", 2)
+    config["skills"].setdefault("max_slots", 5)
+    config["skills"].setdefault("input_delay", 0.022)
+    return config
+
+
+def load_config():
+    path = find_config()
+    with path.open("r", encoding="utf-8-sig") as f:
+        config = json.load(f)
+    return apply_default_config(config), path
 
 
 class App:
@@ -94,7 +107,7 @@ class App:
         outer.pack(fill="both", expand=True)
 
         ttk.Label(outer, text=APP_TITLE, font=("맑은 고딕", 17, "bold")).pack(anchor="w")
-        ttk.Label(outer, text="화면 캡처 및 미니게임 감지 진단", font=("맑은 고딕", 9)).pack(anchor="w", pady=(2, 12))
+        ttk.Label(outer, text="화면 캡처 및 미니게임 자동 플레이 (스킬키 · 초록불 · 에임 과녁)", font=("맑은 고딕", 9)).pack(anchor="w", pady=(2, 12))
 
         buttons = ttk.Frame(outer)
         buttons.pack(fill="x", pady=(0, 8))
@@ -122,7 +135,7 @@ class App:
 
         ttk.Label(
             outer,
-            text="참고: OCR이 없어도 화면 캡처 자체는 시작되어야 합니다. OCR 설치 문제와 캡처 시작 문제를 별도로 표시합니다.",
+            text="팁: 게임 브라우저 창을 클릭해 포커스를 맞춘 상태에서 '자동 플레이 켜기'를 활성화하세요.",
             wraplength=740,
         ).pack(anchor="w")
 
@@ -131,13 +144,8 @@ class App:
             self.config, config_path = load_config()
             self.log(f"설정 파일 확인: {config_path}")
         except Exception as exc:
-            self.config = {
-                "monitor": 1,
-                "capture_fps": 8,
-                "thresholds": {"min_game_confidence": 0.72, "green_area_min": 100, "orange_area_min": 45},
-                "regions": {"play_area": [0.08, 0.12, 0.84, 0.76], "main_button": [0.35, 0.72, 0.3, 0.16], "answer_area": [0.18, 0.55, 0.64, 0.3]},
-            }
-            self.log(f"설정 파일 오류: {exc}", error=True)
+            self.config = apply_default_config({})
+            self.log(f"설정 파일 오류(기본값 사용): {exc}", error=True)
 
         try:
             import cv2
@@ -160,16 +168,6 @@ class App:
         except Exception as exc:
             self.player = None
             self.log("자동 입력 모듈을 불러오지 못했습니다. 화면 분석만 사용할 수 있습니다: " + repr(exc), error=True)
-
-        # OCR is optional for capture; show its status explicitly.
-        try:
-            has_pytesseract = importlib.util.find_spec("pytesseract") is not None
-        except Exception:
-            has_pytesseract = False
-        if has_pytesseract:
-            self.log("pytesseract 패키지: 확인됨 (Tesseract 실행 파일/언어 데이터는 별도 확인 필요)")
-        else:
-            self.log("pytesseract 패키지: 없음 — OCR 판별은 제한되지만 화면 캡처는 가능", error=True)
 
     def _start_hotkey(self):
         try:
@@ -213,8 +211,8 @@ class App:
             except queue.Empty:
                 pass
             if self.root.winfo_exists():
-                self.root.after(100, pump)
-        self.root.after(100, pump)
+                self.root.after(80, pump)
+        self.root.after(80, pump)
 
     def log(self, msg, error=False, success=False):
         tag = "error" if error else "success" if success else ""
@@ -288,7 +286,6 @@ class App:
         self.log("긴급 정지 — 모든 자동 입력 중단", error=True)
 
     def _capture_loop(self):
-        """Worker thread. All capture initialization is inside the exception guard."""
         try:
             with self.mss.mss() as sct:
                 monitors = sct.monitors
@@ -297,11 +294,6 @@ class App:
 
                 requested = int(self.config.get("monitor", 1))
                 idx = requested if 0 <= requested < len(monitors) else 1
-                if idx == 0:
-                    # Index 0 is the virtual combined desktop; valid but can be large.
-                    self.log("모니터 설정: 전체 가상 화면(모든 모니터)")
-                elif requested != idx:
-                    self.log(f"설정된 모니터 {requested}번이 없어 {idx}번 모니터를 사용합니다.", error=True)
                 mon = monitors[idx]
                 self.log(
                     f"화면 캡처 성공: 모니터 {idx} / {mon['width']}x{mon['height']} / "
@@ -311,7 +303,7 @@ class App:
                 self.ui_queue.put(("capture", f"화면 캡처: 정상 ({mon['width']} x {mon['height']})"))
                 self._set_status("상태: 화면 분석 실행 중")
 
-                fps = max(1.0, min(30.0, float(self.config.get("capture_fps", 8))))
+                fps = max(1.0, min(60.0, float(self.config.get("capture_fps", 30))))
                 delay = 1.0 / fps
                 while self.running and not self.stop_event.is_set():
                     tick = time.monotonic()
@@ -319,8 +311,6 @@ class App:
                     if raw.size == 0:
                         raise RuntimeError("캡처된 화면 이미지가 비어 있습니다.")
                     frame = self.cv2.cvtColor(raw, self.cv2.COLOR_BGRA2BGR)
-                    if frame is None or frame.size == 0:
-                        raise RuntimeError("화면 이미지를 OpenCV 형식으로 변환하지 못했습니다.")
 
                     self.frame_count += 1
                     game, conf, detail = self.classify(frame)
@@ -328,18 +318,15 @@ class App:
                     label = f"게임 감지: {game}  |  신뢰도: {float(conf):.2f}  |  {str(detail)[:100]}"
                     self.ui_queue.put(("game", label))
 
-                    # Avoid flooding the log; report first frame and periodic progress.
                     if self.frame_count == 1:
                         self.log(f"첫 프레임 분석 완료: {frame.shape[1]}x{frame.shape[0]} / {detail}", success=True)
-                    elif self.frame_count % 100 == 0:
+                    elif self.frame_count % 300 == 0:
                         self.log(f"분석 진행 중: {self.frame_count}프레임 / 마지막 결과: {game} ({conf:.2f})")
 
                     if self.auto_enabled and self.player:
                         min_conf = float(self.config.get("thresholds", {}).get("min_game_confidence", 0.72))
                         if float(conf) >= min_conf:
                             self.player.act(game, frame, mon)
-                        elif self.frame_count % 40 == 0:
-                            self.log("게임 판별 신뢰도가 낮아 자동 입력을 보류합니다.")
 
                     elapsed = time.monotonic() - tick
                     wait = max(0.0, delay - elapsed)
@@ -372,29 +359,10 @@ class App:
             f"Frames: {self.frame_count}",
             f"Last analysis detail: {self.last_detail}",
         ]
-        try:
-            import cv2
-            info.append(f"OpenCV: {cv2.__version__}")
-        except Exception as e:
-            info.append(f"OpenCV error: {e!r}")
-        try:
-            import mss
-            info.append(f"mss: {getattr(mss, '__version__', 'available')}")
-        except Exception as e:
-            info.append(f"mss error: {e!r}")
-        try:
-            import pytesseract
-            info.append(f"pytesseract: available; tesseract_cmd={pytesseract.pytesseract.tesseract_cmd}")
-            try:
-                info.append("Tesseract version: " + str(pytesseract.get_tesseract_version()))
-            except Exception as e:
-                info.append(f"Tesseract executable error: {e!r}")
-        except Exception as e:
-            info.append(f"pytesseract error: {e!r}")
         payload = "\n".join(info)
         self.root.clipboard_clear()
         self.root.clipboard_append(payload)
-        self.log("진단 정보가 클립보드에 복사되었습니다. 메모장에 붙여넣을 수 있습니다.", success=True)
+        self.log("진단 정보가 클립보드에 복사되었습니다.", success=True)
 
     def close(self):
         self.running = False
