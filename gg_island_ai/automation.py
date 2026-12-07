@@ -6,72 +6,61 @@ pyautogui.PAUSE = 0
 pyautogui.FAILSAFE = True
 
 try:
-    from .vision import red_yellow_targets
+    from .vision import red_yellow_targets, green_signal, highlighted_key
 except Exception:
-    from vision import red_yellow_targets
+    from vision import red_yellow_targets, green_signal, highlighted_key
 
 class AutoPlayer:
     def __init__(self, config, log=print):
         self.config = config or {}
         self.log = log
-        self.last_click_time = 0.0
         self.click_interval = 0.30
+        self.last_click_time = 0.0
+        self.last_action = 0.0
         self.tracks = []
         self.next_id = 1
-        self.last_frame_time = None
+        self.enabled = False
+
+    def reset(self):
+        self.tracks.clear()
+        self.next_id = 1
+        self.last_click_time = 0.0
+        self.last_action = 0.0
         self.enabled = True
 
     def stop(self):
         self.enabled = False
         self.tracks.clear()
-
-    def start(self):
-        self.enabled = True
-
-    def _area(self, frame, monitor):
-        h, w = frame.shape[:2]
-        roi = self.config.get("play_area")
-        if isinstance(roi, dict):
-            x1 = max(0, min(w-1, int(roi.get("x", 0))))
-            y1 = max(0, min(h-1, int(roi.get("y", 0))))
-            x2 = max(x1+1, min(w, int(roi.get("width", w))))
-            y2 = max(y1+1, min(h, int(roi.get("height", h))))
-            return x1, y1, x2, y2
-        return 0, 0, w, h
+        try:
+            pyautogui.mouseUp()
+        except Exception:
+            pass
 
     def _screen_point(self, x, y, monitor):
-        # Captured frame coordinates are relative to the selected monitor.
         left = int(monitor.get("left", 0)) if isinstance(monitor, dict) else 0
         top = int(monitor.get("top", 0)) if isinstance(monitor, dict) else 0
         return left + int(x), top + int(y)
 
     def _update_tracks(self, detections, now):
-        # Match each detection to the closest existing track, using size as a cue.
         unmatched = set(range(len(detections)))
         for tr in self.tracks:
-            best = None
-            best_cost = 1e9
-            for j in list(unmatched):
+            best, best_cost = None, float("inf")
+            for j in unmatched:
                 x, y, r, area = detections[j]
                 dt = max(0.001, now - tr["time"])
-                px = tr["x"] + tr["vx"] * dt
-                py = tr["y"] + tr["vy"] * dt
+                px, py = tr["x"] + tr["vx"]*dt, tr["y"] + tr["vy"]*dt
                 dist = math.hypot(x-px, y-py)
-                gate = max(12.0, tr["r"]*2.8, r*2.8)
-                size_diff = abs(r-tr["r"])
-                cost = dist + size_diff*1.5
-                if dist <= gate and cost < best_cost:
-                    best, best_cost = j, cost
+                if dist <= max(12.0, tr["r"]*2.8, r*2.8):
+                    cost = dist + abs(r-tr["r"])*1.5
+                    if cost < best_cost:
+                        best, best_cost = j, cost
             if best is not None:
                 x, y, r, area = detections[best]
-                dt = max(0.001, now - tr["time"])
-                vx = (x-tr["x"]) / dt
-                vy = (y-tr["y"]) / dt
-                # Smooth velocity to avoid noisy jumps from tiny blobs.
+                dt = max(0.001, now-tr["time"])
+                vx, vy = (x-tr["x"])/dt, (y-tr["y"])/dt
                 tr["vx"] = 0.55*tr["vx"] + 0.45*vx
                 tr["vy"] = 0.55*tr["vy"] + 0.45*vy
-                tr["x"], tr["y"], tr["r"], tr["area"], tr["time"] = x, y, r, area, now
-                tr["miss"] = 0
+                tr.update(x=x, y=y, r=r, area=area, time=now, miss=0)
                 unmatched.remove(best)
             else:
                 tr["miss"] += 1
@@ -83,9 +72,6 @@ class AutoPlayer:
                 "vx": 0.0, "vy": 0.0, "time": now, "miss": 0, "clicked": False
             })
             self.next_id += 1
-
-        # Keep clicked targets as tombstones briefly so a lingering target is
-        # never clicked again due to a one-frame detection flicker.
         self.tracks = [t for t in self.tracks if t["miss"] <= (2 if t["clicked"] else 1)]
 
     def act(self, game, frame, monitor):
@@ -94,10 +80,14 @@ class AutoPlayer:
         now = time.monotonic()
 
         if game in ("aim", "tracking"):
-            x1, y1, x2, y2 = self._area(frame, monitor)
+            h, w = frame.shape[:2]
+
+            # Only analyze the central 70% of the captured monitor.
+            # This excludes peripheral desktop/browser UI from target detection.
+            x1, x2 = int(w*0.15), int(w*0.85)
+            y1, y2 = int(h*0.15), int(h*0.85)
             crop = frame[y1:y2, x1:x2]
-            min_area = int(self.config.get("target_area_min", 2))
-            detections = red_yellow_targets(crop, min_area)
+            detections = red_yellow_targets(crop, int(self.config.get("target_area_min", 2)))
             detections = [(x+x1, y+y1, r, a) for x, y, r, a in detections]
             self._update_tracks(detections, now)
 
@@ -109,46 +99,40 @@ class AutoPlayer:
                     pyautogui.moveTo(sx, sy, duration=0)
                 return
 
-            # Aim: one click per tracked target, and at least 300 ms between clicks.
-            candidates = [t for t in self.tracks if not t["clicked"] and t["miss"] == 0]
-            if not candidates or now - self.last_click_time < self.click_interval:
+            ready = [t for t in self.tracks if not t["clicked"] and t["miss"] == 0]
+            if not ready or now-self.last_click_time < self.click_interval:
                 return
-            # Choose the clearest/largest target; tiny targets remain eligible.
-            t = max(candidates, key=lambda z: (z["area"], -z["miss"]))
-            age = max(0.0, now - t["time"])
-            lead = min(0.025, age)
-            px = int(round(t["x"] + t["vx"] * lead))
-            py = int(round(t["y"] + t["vy"] * lead))
+            t = max(ready, key=lambda z: z["area"])
+            px = max(x1, min(x2-1, int(round(t["x"] + t["vx"]*0.025))))
+            py = max(y1, min(y2-1, int(round(t["y"] + t["vy"]*0.025))))
             sx, sy = self._screen_point(px, py, monitor)
-            # Mark before sending input: prevents duplicate clicks if input is delayed.
             t["clicked"] = True
             self.last_click_time = now
-            pyautogui.click(sx, sy)
+            try:
+                pyautogui.click(sx, sy)
+                self.log(f"중앙 플레이 영역 과녁 1회 클릭: ({sx},{sy})")
+            except Exception:
+                t["clicked"] = False
+                raise
             return
 
         if game == "reaction":
-            try:
-                from .vision import green_signal
-            except Exception:
-                from vision import green_signal
-            signals = green_signal(frame, 30)
-            if signals and now - self.last_click_time >= self.click_interval:
-                x, y, _ = max(signals, key=lambda p: p[2])
+            pts = green_signal(frame, 30)
+            if pts and now-self.last_action >= 0.30:
+                x, y, _ = max(pts, key=lambda p: p[2])
                 sx, sy = self._screen_point(x, y, monitor)
                 pyautogui.click(sx, sy)
-                self.last_click_time = now
+                self.last_action = now
         elif game == "skip":
-            try:
-                from .vision import highlighted_key
-            except Exception:
-                from vision import highlighted_key
             key = highlighted_key(frame)
-            if key and now - self.last_click_time >= self.click_interval:
+            if key and now-self.last_action >= 0.30:
                 pyautogui.press(key.lower())
-                self.last_click_time = now
+                self.last_action = now
         elif game == "spam":
-            if now - self.last_click_time >= self.click_interval:
+            if now-self.last_action >= 0.30:
                 h, w = frame.shape[:2]
                 sx, sy = self._screen_point(w//2, h//2, monitor)
                 pyautogui.click(sx, sy)
-                self.last_click_time = now
+                self.last_action = now
+        elif game == "color":
+            return
