@@ -1,0 +1,42 @@
+name: Build GG Island AI EXE
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if exist requirements.txt pip install -r requirements.txt
+          pip install opencv-python-headless numpy mss pynput pyinstaller
+
+      - name: Build EXE
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --uac-admin ^
+            --name "GGIslandAI" ^
+            --paths=. ^
+            --collect-submodules=gg_island_ai ^
+            --hidden-import=gg_island_ai.vision ^
+            --hidden-import=gg_island_ai.automation ^
+            --add-data "config.json;." ^
+            main.py
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GGIslandAI-Windows
+          path: dist/GGIslandAI.exe
