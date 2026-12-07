@@ -1,10 +1,24 @@
 {
   "monitor": 1,
   "capture_fps": 30,
-  "auto_start": false,
-  "safe_mode": true,
-  "min_game_confidence": 0.78,
-  "target_area_min": 2,
-  "play_area": null,
-  "click_interval": 0.3
+  "thresholds": {
+    "min_game_confidence": 0.72,
+    "green_area_min": 100,
+    "orange_area_min": 45,
+    "green_light_ratio": 0.45,
+    "skill_match_threshold": 0.65
+  },
+  "regions": {
+    "play_area": [0.256, 0.382, 0.488, 0.460],
+    "main_button": [0.35, 0.72, 0.30, 0.16],
+    "answer_area": [0.18, 0.55, 0.64, 0.30],
+    "green_light_area": [0.256, 0.382, 0.488, 0.460],
+    "skill_combo_area": [0.340, 0.520, 0.320, 0.140]
+  },
+  "skills": {
+    "allowed_keys": ["q", "w", "e", "r", "a", "s", "d", "f"],
+    "min_slots": 2,
+    "max_slots": 5,
+    "input_delay": 0.022
+  }
 }
