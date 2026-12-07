@@ -6,9 +6,9 @@ pyautogui.PAUSE = 0
 pyautogui.FAILSAFE = True
 
 try:
-    from .vision import red_yellow_targets, green_signal, highlighted_key
+    from .vision import red_yellow_targets, green_signal, highlighted_key, combo_keys
 except Exception:
-    from vision import red_yellow_targets, green_signal, highlighted_key
+    from vision import red_yellow_targets, green_signal, highlighted_key, combo_keys
 
 class AutoPlayer:
     def __init__(self, config, log=print):
@@ -17,6 +17,7 @@ class AutoPlayer:
         self.click_interval = 0.30
         self.last_click_time = 0.0
         self.last_action = 0.0
+        self.last_combo_signature = None
         self.tracks = []
         self.next_id = 1
         self.enabled = False
@@ -26,6 +27,7 @@ class AutoPlayer:
         self.next_id = 1
         self.last_click_time = 0.0
         self.last_action = 0.0
+        self.last_combo_signature = None
         self.enabled = True
 
     def stop(self):
@@ -114,6 +116,26 @@ class AutoPlayer:
             except Exception:
                 t["clicked"] = False
                 raise
+            return
+
+        if game == "combo":
+            keys = combo_keys(frame)
+            if not 2 <= len(keys) <= 5:
+                return
+            signature = tuple(keys)
+            # One complete input sequence per displayed combo; don't repeat
+            # while the same letters remain visible after the last key.
+            if signature == self.last_combo_signature:
+                return
+            self.last_combo_signature = signature
+            for index, key in enumerate(keys):
+                if not self.enabled:
+                    break
+                pyautogui.press(key.lower())
+                if index < len(keys) - 1:
+                    time.sleep(0.25)
+            self.last_action = time.monotonic()
+            self.log("콤보 입력 완료: " + " → ".join(keys))
             return
 
         if game == "reaction":

@@ -103,6 +103,44 @@ def _ocr(frame):
     _OCR_CACHE = (result, now)
     return result
 
+
+def combo_keys(frame):
+    """Read 2-5 isolated combo letters, ordered from left to right."""
+    if frame is None or frame.size == 0:
+        return []
+    try:
+        _setup_tesseract()
+        import pytesseract
+        from pytesseract import Output
+        h, w = frame.shape[:2]
+        crop = frame[int(h*0.15):int(h*0.90), int(w*0.10):int(w*0.90)]
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        gray = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        # OCR only the allowed key alphabet; data keeps each key's x-position.
+        data = pytesseract.image_to_data(
+            gray, config="--psm 11 -c tessedit_char_whitelist=QWERASDF",
+            output_type=Output.DICT
+        )
+        found = []
+        for i, raw in enumerate(data["text"]):
+            token = raw.strip().upper()
+            try:
+                conf = float(data["conf"][i])
+            except Exception:
+                conf = -1
+            if len(token) == 1 and token in "QWERASDF" and conf >= 35:
+                found.append((int(data["left"][i]), int(data["top"][i]), token))
+        if not 2 <= len(found) <= 5:
+            return []
+        # Require the letters to form one horizontal row, not scattered UI text.
+        found.sort(key=lambda item: item[0])
+        ys = [item[1] for item in found]
+        if max(ys) - min(ys) > max(18, int(gray.shape[0] * 0.12)):
+            return []
+        return [item[2] for item in found]
+    except Exception:
+        return []
+
 def highlighted_key(frame):
     import re
     match = re.search(r"\b([A-Z])\b", _ocr(frame).upper())
@@ -120,6 +158,10 @@ def classify(frame):
     targets = _target_candidates(center, 2)
     if targets:
         return "aim", 0.94, f"중앙 플레이 영역 과녁 {len(targets)}개 감지"
+
+    keys = combo_keys(frame)
+    if 2 <= len(keys) <= 5:
+        return "combo", 0.91, "콤보 키 감지: " + " ".join(keys)
 
     text = _ocr(frame).lower()
     if any(k in text for k in ("track", "따라", "추적")):
