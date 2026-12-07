@@ -25,8 +25,8 @@
   },
   "thresholds": {
     "min_game_confidence": 0.78,
-    "target_area_min": 28,
-    "orange_area_min": 28,
+    "target_area_min": 5,
+    "orange_area_min": 5,
     "green_area_min": 120
   }
 }
