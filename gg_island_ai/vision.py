@@ -74,7 +74,7 @@ GAME_WORDS = {
 }
 
 
-def red_yellow_targets(frame, min_area=28):
+def red_yellow_targets(frame, min_area=5):
     """가변 크기의 빨간색 외곽 + 노란색 중심 과녁을 찾는다.
     반환값은 [(center_x, center_y, radius), ...]이며 입력 frame 기준 좌표다.
     """
@@ -84,19 +84,17 @@ def red_yellow_targets(frame, min_area=28):
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
 
     # 빨강은 HSV hue의 양 끝에 걸쳐 있어 두 구간을 합친다.
-    red_low = cv2.inRange(hsv, np.array([0, 75, 65]), np.array([13, 255, 255]))
-    red_high = cv2.inRange(hsv, np.array([167, 75, 65]), np.array([180, 255, 255]))
+    red_low = cv2.inRange(hsv, np.array([0, 45, 40]), np.array([14, 255, 255]))
+    red_high = cv2.inRange(hsv, np.array([166, 45, 40]), np.array([180, 255, 255]))
     red = cv2.bitwise_or(red_low, red_high)
 
     # 노란 중심의 색상 범위는 화면 밝기 변화에 조금 여유를 둔다.
-    yellow = cv2.inRange(hsv, np.array([15, 65, 70]), np.array([45, 255, 255]))
+    yellow = cv2.inRange(hsv, np.array([13, 40, 45]), np.array([48, 255, 255]))
 
-    # 3x3 커널은 작은 표적의 손실을 줄인다.
-    kernel = np.ones((3, 3), np.uint8)
-    red = cv2.morphologyEx(red, cv2.MORPH_OPEN, kernel)
+    # 작은 과녁은 3x3 opening만으로도 사라질 수 있어 원본 마스크를 유지한다.
     contours, _ = cv2.findContours(red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    min_radius = max(3.0, min(h, w) * 0.002)
+    min_radius = max(1.5, min(h, w) * 0.0012)
     max_radius = max(12.0, min(h, w) * 0.22)
     candidates = []
 
@@ -108,7 +106,7 @@ def red_yellow_targets(frame, min_area=28):
         if perimeter <= 0:
             continue
         circularity = 4.0 * np.pi * area / (perimeter * perimeter)
-        if circularity < 0.28:
+        if circularity < 0.12:
             continue
 
         (fx, fy), radius = cv2.minEnclosingCircle(contour)
@@ -116,7 +114,7 @@ def red_yellow_targets(frame, min_area=28):
             continue
 
         cx, cy = int(round(fx)), int(round(fy))
-        inner_r = max(2, int(radius * 0.34))
+        inner_r = max(1, int(round(radius * 0.48)))
         x1, x2 = max(0, cx-inner_r), min(w, cx+inner_r+1)
         y1, y2 = max(0, cy-inner_r), min(h, cy+inner_r+1)
         patch = yellow[y1:y2, x1:x2]
@@ -129,7 +127,7 @@ def red_yellow_targets(frame, min_area=28):
         if disk_count == 0:
             continue
         yellow_ratio = np.count_nonzero((patch > 0) & disk) / disk_count
-        if yellow_ratio < 0.20:
+        if yellow_ratio < 0.06 or np.count_nonzero((patch > 0) & disk) < 1:
             continue
 
         # 빨간색 테두리가 중심 주변에 실제로 존재하는지도 확인한다.
@@ -137,7 +135,7 @@ def red_yellow_targets(frame, min_area=28):
         xa, xb = max(0, cx-outer_r), min(w, cx+outer_r+1)
         ya, yb = max(0, cy-outer_r), min(h, cy+outer_r+1)
         red_patch = red[ya:yb, xa:xb]
-        if red_patch.size == 0 or cv2.countNonZero(red_patch) < max(5, int(area * 0.18)):
+        if red_patch.size == 0 or cv2.countNonZero(red_patch) < max(2, int(area * 0.08)):
             continue
 
         candidates.append((cx, cy, int(round(radius))))
@@ -153,7 +151,7 @@ def red_yellow_targets(frame, min_area=28):
     return result
 
 
-def orange_targets(frame, min_area=28):
+def orange_targets(frame, min_area=5):
     """기존 automation.py 호출 호환용 이름. 실제 검출은 빨강/노랑 과녁."""
     return red_yellow_targets(frame, min_area=min_area)
 
