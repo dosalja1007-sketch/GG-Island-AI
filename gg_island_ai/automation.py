@@ -106,7 +106,7 @@ class AutoPlayer:
         if crop is None:
             return
         thresholds = self.config.get("thresholds", {})
-        detections = orange_targets(crop, thresholds.get("target_area_min", 28))
+        detections = orange_targets(crop, thresholds.get("target_area_min", 5))
         tracks = self._update_tracks(detections, now)
 
         # 아직 클릭하지 않은 표적만 처리한다.
@@ -149,7 +149,7 @@ class AutoPlayer:
             crop = self._crop(frame, monitor, rect)
             if crop is None:
                 return
-            targets = orange_targets(crop, thresholds.get("target_area_min", 28))
+            targets = orange_targets(crop, thresholds.get("target_area_min", 5))
             if targets:
                 x, y, _ = max(targets, key=lambda p: p[2])
                 if not self.stop_event.is_set():
