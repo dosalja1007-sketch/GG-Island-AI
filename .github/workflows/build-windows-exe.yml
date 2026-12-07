@@ -26,7 +26,7 @@ jobs:
 
       - name: Build EXE
         run: |
-          pyinstaller --noconfirm --onefile --windowed --uac-admin `
+          pyinstaller --noconfirm --onefile --console `
             --name "GGIslandAI" `
             --paths=. `
             --collect-submodules=gg_island_ai `
