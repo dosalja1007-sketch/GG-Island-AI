@@ -1,32 +1,10 @@
 {
   "monitor": 1,
   "capture_fps": 30,
-  "automation_enabled_on_start": false,
+  "auto_start": false,
   "safe_mode": true,
-  "regions": {
-    "play_area": [
-      0.08,
-      0.12,
-      0.84,
-      0.76
-    ],
-    "main_button": [
-      0.35,
-      0.72,
-      0.3,
-      0.16
-    ],
-    "answer_area": [
-      0.18,
-      0.55,
-      0.64,
-      0.3
-    ]
-  },
-  "thresholds": {
-    "min_game_confidence": 0.78,
-    "target_area_min": 5,
-    "orange_area_min": 5,
-    "green_area_min": 120
-  }
+  "min_game_confidence": 0.78,
+  "target_area_min": 2,
+  "play_area": null,
+  "click_interval": 0.3
 }
