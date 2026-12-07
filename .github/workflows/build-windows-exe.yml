@@ -33,6 +33,7 @@ jobs:
             --hidden-import=gg_island_ai.vision `
             --hidden-import=gg_island_ai.automation `
             --add-data "config.json;." `
+            --add-data "gg_island_ai;gg_island_ai" `
             main.py
 
       - name: Upload EXE artifact
